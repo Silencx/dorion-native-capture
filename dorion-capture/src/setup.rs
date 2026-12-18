@@ -295,9 +295,12 @@ pub fn run() {
         }
     };
     if is_set_up(&me) {
+        // Serve while asking, so a plugin that waits for this exe (added again in shelter)
+        // continues. Does nothing if the helper is already running.
+        let serving = crate::listen().map(|l| std::thread::spawn(move || crate::accept(l))).is_some();
         let from_shelter = get_string(LINK_KEY, SHELTER_VALUE).is_some();
         let answer = message(
-            "This is already set up: Go Live in Dorion starts it when needed.\n\nDo you want to remove it?",
+            "This is set up and ready: Go Live in Dorion starts it when needed.\n\nDo you want to remove it?",
             MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2,
         );
         if answer == IDYES {
@@ -308,6 +311,8 @@ pub fn run() {
                 "Removed. Restart Dorion, then you can delete this exe."
             };
             message(text, MB_OK | MB_ICONINFORMATION);
+        } else if serving {
+            crate::exit_when_unused();
         }
         return;
     }

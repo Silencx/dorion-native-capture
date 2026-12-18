@@ -278,8 +278,10 @@ const start = (host) => {
     } catch { /* leave the placeholder */ }
   }
 
-  const SETUP_TEXT = `Streaming games smoothly needs a small helper program. ${host.exe ? 'Download it and open it once' : 'Open dorion-capture.exe once'}.`;
-  const OPEN_HINT = "Open dorion-capture.exe from your browser's downloads.";
+  const SETUP_TEXT = 'Streaming games smoothly needs a small helper program. ' + (host.exe
+    ? "Click Download, then open dorion-capture.exe from your browser's downloads. Already downloaded it? Just open it."
+    : 'Open dorion-capture.exe once.');
+  const WAITING_TEXT = 'Waiting for you to open dorion-capture.exe...';
 
   /** Downloads the exe with the user's own browser, where a finished download can simply be
    *  clicked (Dorion shows nothing when a download finishes). Dorion opens web links there. */
@@ -326,11 +328,11 @@ const start = (host) => {
         if (!host.exe) return;
         add('Download', () => {
           download();
-          text.textContent = `${OPEN_HINT} This card then closes by itself.`;
+          text.textContent = `${SETUP_TEXT} ${WAITING_TEXT}`;
         }, true);
       };
       if (firstTime) addDownload();
-      add(firstTime ? 'I already have it' : 'Try again', open);
+      if (!firstTime) add('Try again', open);
       if (forStream) add("Dorion's normal capture", () => done('normal'));
       add(forStream ? 'Cancel' : 'Later', () => done(null));
       box.append(el('div', { fontSize: '18px', fontWeight: '600', color: '#f2f3f5' }, firstTime ? 'Set up native capture' : 'Starting native capture...'), text, buttons, frame);
@@ -758,14 +760,12 @@ const start = (host) => {
         check();
       }
     };
-    const startIt = async () => { (await reach())?.close(); };
 
-    const start = button('Start', startIt);
+    const start = button('Start', async () => { (await reach())?.close(); });
     const get = host.exe ? button('Download', () => {
       download();
-      note.textContent = OPEN_HINT;
+      note.textContent = host.store.ready ? "Open the new dorion-capture.exe from your browser's downloads." : WAITING_TEXT;
     }) : null;
-    const have = button('I already have it', startIt);
     // These go through the exe: the page itself can't touch files or Windows settings.
     const folder = button('Open folder', async () => {
       const link = await reach();
@@ -804,14 +804,14 @@ const start = (host) => {
       if (starting) return;
       const ready = host.store.ready;
       start.style.display = ready && !running ? '' : 'none';
-      have.style.display = ready ? 'none' : '';
+      if (get) get.style.display = '';
       folder.style.display = uninstall.style.display = ready ? '' : 'none';
       start.style.background = '#5865f2';
       if (get) get.style.background = ready ? '#4e5058' : '#5865f2';
       status.textContent = running ? 'dorion-capture is running. Go Live uses it.'
         : ready ? 'dorion-capture is not running. Go Live starts it when needed.' : SETUP_TEXT;
     }
-    for (const b of [start, have, folder, uninstall]) b.style.display = 'none'; // until checked
+    for (const b of row.children) b.style.display = 'none'; // until checked
     page.append(status, row, note, frame);
     check();
     // Keep it current while the page is open.
