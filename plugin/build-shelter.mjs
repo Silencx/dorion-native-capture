@@ -1,8 +1,7 @@
 // Builds the shelter plugin folder (../shelter: plugin.js, plugin.json, dorion-capture.exe) from
 // native-capture.js and the helper, which it builds first (needs Rust).
 // Run: node plugin/build-shelter.mjs [owner/repo | exe url]
-// With a repository (or url) given, the plugin downloads the exe from there when it is first
-// added. The link to add in shelter is then
+// With a repository (or url) given, the plugin's Download button gets the exe from there. The link to add in shelter is then
 //   https://raw.githubusercontent.com/<owner>/<repo>/HEAD/shelter/
 import { execFileSync } from 'node:child_process';
 import crypto from 'node:crypto';
@@ -25,7 +24,7 @@ execFileSync('cargo', ['build', '--release', '--quiet'], {
   cwd: crate, stdio: 'inherit', env: { ...process.env, CARGO_ENCODED_RUSTFLAGS: ['-Ctarget-feature=+crt-static', ...remap].join('\x1f') },
 });
 const exeFile = fs.readFileSync(path.join(dir, '..', 'dorion-capture', 'target', 'release', 'dorion-capture.exe'));
-const exe = url ? { url, sha256: crypto.createHash('sha256').update(exeFile).digest('hex') } : null;
+const exe = url ? { url } : null;
 
 const source = fs.readFileSync(path.join(dir, 'native-capture.js'), 'utf8').replaceAll('\r\n', '\n');
 const startAt = source.indexOf('((host) => {');

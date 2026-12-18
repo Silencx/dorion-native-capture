@@ -278,38 +278,18 @@ const start = (host) => {
     } catch { /* leave the placeholder */ }
   }
 
-  /** Downloads the exe that belongs to this plugin and saves it like any browser download.
-   *  Only the exact file this plugin was built with is accepted. Opening it is up to the user. */
-  async function saveExe() {
-    const res = await fetch(host.exe.url, { cache: 'no-store' });
-    if (!res.ok) throw new Error(`the download failed (${res.status})`);
-    const data = await res.arrayBuffer();
-    const hash = [...new Uint8Array(await crypto.subtle.digest('SHA-256', data))].map((b) => b.toString(16).padStart(2, '0')).join('');
-    if (hash !== host.exe.sha256) throw new Error("the file doesn't match this plugin version, try again in a few minutes");
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(new Blob([data], { type: 'application/octet-stream' }));
-    a.download = 'dorion-capture.exe';
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(a.href), 60000);
-  }
+  const OPEN_HINT = "Open dorion-capture.exe from your browser's downloads.";
 
-  const OPEN_HINT = 'In the window that opens, right-click dorion-capture.exe and choose Open.';
-
-  /** Dorion shows nothing when a download finishes, so this opens Windows' file window on the
-   *  Downloads folder. The exe can be started from there with right-click > Open; picking it the
-   *  normal way only closes the window (the picked file isn't used). Needs a click.
-   *  Resolves with whether a file was picked. */
-  const showDownload = () => window.showOpenFilePicker({
-    startIn: 'downloads',
-    types: [{ description: 'dorion-capture', accept: { 'application/x-msdownload': ['.exe'] } }],
-  }).then(() => true, () => false);
+  /** Downloads the exe with the user's own browser, where a finished download can simply be
+   *  clicked (Dorion shows nothing when a download finishes). Dorion opens web links there. */
+  const download = () => window.open(host.exe.url, '_blank');
 
   /** Starts the helper through its link type and waits for it. Resolves with the link to it,
    *  'normal' (use Dorion's capture) or null (cancelled).
    *  In shelter the exe may never have been opened: then this asks for that first, because
    *  opening an unknown link type only gives a Windows error.
    *  `forStream`: false for the one-time question when the plugin is first loaded. */
-  function startHelper(forStream = true, autoDownload = false) {
+  function startHelper(forStream = true) {
     const firstTime = host.shelter && !host.store.ready;
     return new Promise((resolve) => {
       const overlay = el('div', {
@@ -321,7 +301,7 @@ const start = (host) => {
         padding: '16px', boxShadow: '0 8px 24px rgba(0,0,0,.5)',
       });
       const text = el('div', { margin: '8px 0 16px', lineHeight: '1.4' }, firstTime
-        ? `To stream games smoothly, ${host.exe ? 'download dorion-capture.exe and open it' : 'open dorion-capture.exe'} once. Dorion can't do that part for you. This continues by itself.`
+        ? `Streaming games smoothly needs a small helper program. ${host.exe ? 'Download it and open it once' : 'Open dorion-capture.exe once'}. This card then closes by itself.`
         : 'If Dorion asks to open dorion-capture, allow it.');
       const buttons = el('div', { display: 'flex', flexWrap: 'wrap', gap: '8px' });
       // An iframe, so the page itself never navigates.
@@ -335,34 +315,20 @@ const start = (host) => {
       };
       const open = () => { frame.src = 'about:blank'; setTimeout(() => { frame.src = HELPER_LINK; }, 0); };
       const add = (label, action, first) => {
-        for (const b of buttons.children) if (first) b.style.background = '#4e5058';
         const b = el('button', {
           background: '#4e5058', color: '#fff', border: 'none', borderRadius: '4px', padding: '8px 14px', cursor: 'pointer', font: 'inherit',
         }, label);
         b.onclick = action;
         if (first) { b.style.background = '#5865f2'; buttons.prepend(b); } else buttons.append(b);
-        return b;
       };
-      let downloadButton = null;
-      let showButton = null;
-      const show = async () => {
-        if (await showDownload()) text.textContent = `That only selected the file. Click Show download again, then right-click dorion-capture.exe and choose Open.`;
+      const addDownload = () => {
+        if (!host.exe) return;
+        add('Download', () => {
+          download();
+          text.textContent = `${OPEN_HINT} This card then closes by itself.`;
+        }, true);
       };
-      const download = async () => {
-        text.textContent = 'Downloading dorion-capture.exe...';
-        downloadButton.disabled = true; // a second click would save a second copy
-        try {
-          await saveExe();
-          text.textContent = `dorion-capture.exe is in your Downloads folder. Click Show download. ${OPEN_HINT} This card then closes by itself.`;
-          downloadButton.textContent = 'Download again';
-          showButton ??= add('Show download', show, true);
-        } catch (e) { text.textContent = `Couldn't get dorion-capture.exe: ${e.message}.`; }
-        downloadButton.disabled = false;
-      };
-      const addDownload = () => { if (host.exe) downloadButton ??= add('Download', download, true); };
       if (firstTime) addDownload();
-      // Just added in shelter: fetch the exe right away.
-      if (firstTime && !forStream && host.exe && autoDownload) download();
       add(firstTime ? 'I already have it' : 'Try again', open);
       if (forStream) add("Dorion's normal capture", () => done('normal'));
       add(forStream ? 'Cancel' : 'Later', () => done(null));
@@ -744,7 +710,7 @@ const start = (host) => {
     } catch {
       if (stopped || host.store.asked) return;
       host.store.asked = true;
-      link = await startHelper(false, true);
+      link = await startHelper(false);
     }
     link?.close();
   })();
@@ -769,19 +735,10 @@ const start = (host) => {
       check();
     });
     if (host.exe) {
-      const save = button('Download', async () => {
-        save.disabled = true;
-        save.textContent = 'Downloading...';
-        try {
-          await saveExe();
-          save.textContent = 'Download again';
-          note.textContent = `dorion-capture.exe is in your Downloads folder. Click Show download. ${OPEN_HINT}`;
-          show.style.display = '';
-        } catch (e) { save.textContent = `Failed: ${e.message}`; }
-        save.disabled = false;
+      button('Download', () => {
+        download();
+        note.textContent = OPEN_HINT;
       });
-      const show = button('Show download', showDownload);
-      show.style.display = 'none';
     }
     const other = [];
     // These go through the exe: the page itself can't touch files or Windows settings.
@@ -841,7 +798,7 @@ const start = (host) => {
 };
 let running;
 return {
-  onLoad() { running = start({ shelter: true, store: shelter.plugin.store, exe: {"url":"https://raw.githubusercontent.com/Silencx/dorion-native-capture/HEAD/shelter/dorion-capture.exe","sha256":"3ff258e4883f01344ea9c0ac2a8ab3579364cae1c15738f9fb22d7a10c227513"} }); },
+  onLoad() { running = start({ shelter: true, store: shelter.plugin.store, exe: {"url":"https://raw.githubusercontent.com/Silencx/dorion-native-capture/HEAD/shelter/dorion-capture.exe"} }); },
   onUnload() { running?.stop(); running = null; },
   settings: () => running?.settings(),
 };

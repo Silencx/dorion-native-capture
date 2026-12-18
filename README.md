@@ -21,10 +21,9 @@ Windows 10 (2004 or newer) or Windows 11, 64-bit.
    https://raw.githubusercontent.com/Silencx/dorion-native-capture/HEAD/shelter/
    ```
 
-2. Switch the plugin on. It downloads `dorion-capture.exe` to your Downloads folder.
-3. Open `dorion-capture.exe` once: click **Show download** on the setup card, right-click the exe
-   and choose **Open**. A plugin can't start a new program by itself, so this step is yours. The
-   setup card in Dorion then closes by itself.
+2. Switch the plugin on and click **Download** on the card that appears. Your browser downloads
+   `dorion-capture.exe`.
+3. Open the downloaded file once. The card in Dorion then closes by itself.
 
 From then on **Go Live** starts the helper when needed, and it exits about a minute after Dorion is
 closed. If Dorion asks to open dorion-capture, allow it.
@@ -66,7 +65,7 @@ normal screen share; Discord does the encoding and sending as usual.
 - Only pages from discord.com can connect to the helper, and only windows from its own list can be
   captured.
 - The helper itself makes no internet connections.
-- The plugin accepts only the exact exe it was built with (SHA-256).
+- The exe is only downloaded when you click Download, from this repository.
 
 ## Good to know
 
