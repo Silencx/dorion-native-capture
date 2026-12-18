@@ -293,6 +293,17 @@ const start = (host) => {
     setTimeout(() => URL.revokeObjectURL(a.href), 60000);
   }
 
+  const OPEN_HINT = 'In the window that opens, right-click dorion-capture.exe and choose Open.';
+
+  /** Dorion shows nothing when a download finishes, so this opens Windows' file window on the
+   *  Downloads folder. The exe can be started from there with right-click > Open; picking it the
+   *  normal way only closes the window (the picked file isn't used). Needs a click.
+   *  Resolves with whether a file was picked. */
+  const showDownload = () => window.showOpenFilePicker({
+    startIn: 'downloads',
+    types: [{ description: 'dorion-capture', accept: { 'application/x-msdownload': ['.exe'] } }],
+  }).then(() => true, () => false);
+
   /** Starts the helper through its link type and waits for it. Resolves with the link to it,
    *  'normal' (use Dorion's capture) or null (cancelled).
    *  In shelter the exe may never have been opened: then this asks for that first, because
@@ -324,20 +335,31 @@ const start = (host) => {
       };
       const open = () => { frame.src = 'about:blank'; setTimeout(() => { frame.src = HELPER_LINK; }, 0); };
       const add = (label, action, first) => {
+        for (const b of buttons.children) if (first) b.style.background = '#4e5058';
         const b = el('button', {
           background: '#4e5058', color: '#fff', border: 'none', borderRadius: '4px', padding: '8px 14px', cursor: 'pointer', font: 'inherit',
         }, label);
         b.onclick = action;
         if (first) { b.style.background = '#5865f2'; buttons.prepend(b); } else buttons.append(b);
+        return b;
+      };
+      let downloadButton = null;
+      let showButton = null;
+      const show = async () => {
+        if (await showDownload()) text.textContent = `That only selected the file. Click Show download again, then right-click dorion-capture.exe and choose Open.`;
       };
       const download = async () => {
         text.textContent = 'Downloading dorion-capture.exe...';
+        downloadButton.disabled = true; // a second click would save a second copy
         try {
           await saveExe();
-          text.textContent = 'Downloaded. Now open dorion-capture.exe from the download popup or your Downloads folder. This continues by itself.';
+          text.textContent = `dorion-capture.exe is in your Downloads folder. Click Show download. ${OPEN_HINT} This card then closes by itself.`;
+          downloadButton.textContent = 'Download again';
+          showButton ??= add('Show download', show, true);
         } catch (e) { text.textContent = `Couldn't get dorion-capture.exe: ${e.message}.`; }
+        downloadButton.disabled = false;
       };
-      const addDownload = () => { if (host.exe) add('Download', download, true); };
+      const addDownload = () => { if (host.exe) downloadButton ??= add('Download', download, true); };
       if (firstTime) addDownload();
       // Just added in shelter: fetch the exe right away.
       if (firstTime && !forStream && host.exe && autoDownload) download();
@@ -731,7 +753,8 @@ const start = (host) => {
   function settings() {
     const page = el('div', { color: 'var(--text-default, #dbdee1)', font: '14px gg sans, sans-serif', lineHeight: '1.4' });
     const status = el('div', { marginBottom: '12px' }, 'Checking...');
-    const row = el('div', { display: 'flex', gap: '8px' });
+    const row = el('div', { display: 'flex', flexWrap: 'wrap', gap: '8px' });
+    const note = el('div', { marginTop: '12px' });
     const button = (label, action) => {
       const b = el('button', {
         background: '#5865f2', color: '#fff', border: 'none', borderRadius: '4px', padding: '8px 14px', cursor: 'pointer', font: 'inherit',
@@ -749,9 +772,16 @@ const start = (host) => {
       const save = button('Download', async () => {
         save.disabled = true;
         save.textContent = 'Downloading...';
-        try { await saveExe(); save.textContent = 'Downloaded'; } catch (e) { save.textContent = `Failed: ${e.message}`; }
+        try {
+          await saveExe();
+          save.textContent = 'Download again';
+          note.textContent = `dorion-capture.exe is in your Downloads folder. Click Show download. ${OPEN_HINT}`;
+          show.style.display = '';
+        } catch (e) { save.textContent = `Failed: ${e.message}`; }
         save.disabled = false;
       });
+      const show = button('Show download', showDownload);
+      show.style.display = 'none';
     }
     const other = [];
     // These go through the exe: the page itself can't touch files or Windows settings.
@@ -779,7 +809,7 @@ const start = (host) => {
     let removed = false;
     async function check() {
       if (removed) {
-        row.style.display = 'none';
+        row.style.display = note.style.display = 'none';
         status.textContent = 'Uninstalled. Delete dorion-capture.exe in the folder that just opened, then delete this plugin in shelter.';
         return;
       }
@@ -792,7 +822,7 @@ const start = (host) => {
         : host.store.ready ? 'dorion-capture is not running. Go Live starts it when needed.'
           : 'dorion-capture is not set up yet. Open dorion-capture.exe once.';
     }
-    page.append(status, row);
+    page.append(status, row, note);
     check();
     // Keep it current while the page is open.
     const timer = setInterval(() => { if (page.isConnected) check(); else clearInterval(timer); }, 4000);
@@ -811,7 +841,7 @@ const start = (host) => {
 };
 let running;
 return {
-  onLoad() { running = start({ shelter: true, store: shelter.plugin.store, exe: {"url":"https://raw.githubusercontent.com/Silencx/dorion-native-capture/HEAD/shelter/dorion-capture.exe","sha256":"7b9060af3f97f76cfe2491606bcc45197d104c6b681857fa16c07baa131f5f47"} }); },
+  onLoad() { running = start({ shelter: true, store: shelter.plugin.store, exe: {"url":"https://raw.githubusercontent.com/Silencx/dorion-native-capture/HEAD/shelter/dorion-capture.exe","sha256":"3ff258e4883f01344ea9c0ac2a8ab3579364cae1c15738f9fb22d7a10c227513"} }); },
   onUnload() { running?.stop(); running = null; },
   settings: () => running?.settings(),
 };

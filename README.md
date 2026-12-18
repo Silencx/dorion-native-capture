@@ -21,9 +21,10 @@ Windows 10 (2004 or newer) or Windows 11, 64-bit.
    https://raw.githubusercontent.com/Silencx/dorion-native-capture/HEAD/shelter/
    ```
 
-2. Switch the plugin on. It downloads `dorion-capture.exe`.
-3. Open `dorion-capture.exe` once. A plugin can't start a new program by itself, so this step is
-   yours. The setup card in Dorion then closes by itself.
+2. Switch the plugin on. It downloads `dorion-capture.exe` to your Downloads folder.
+3. Open `dorion-capture.exe` once: click **Show download** on the setup card, right-click the exe
+   and choose **Open**. A plugin can't start a new program by itself, so this step is yours. The
+   setup card in Dorion then closes by itself.
 
 From then on **Go Live** starts the helper when needed, and it exits about a minute after Dorion is
 closed. If Dorion asks to open dorion-capture, allow it.
