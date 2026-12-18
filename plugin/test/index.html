@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html>
+<head><meta charset="utf-8"><title>native-capture plugin test</title>
+<style>body{background:#1e1f22;color:#ddd;font:14px sans-serif;margin:16px} video{width:640px;background:#000} pre{white-space:pre-wrap}</style>
+</head>
+<body>
+<h3>native-capture plugin test</h3>
+<button id="go">Go Live (getDisplayMedia)</button> <button id="stop">Stop</button>
+<p><video id="v" autoplay muted playsinline></video></p>
+<pre id="out">idle</pre>
+<script>
+  // Minimal fake of Discord's webpack internals, for testing the quality row offline.
+  // Rule for the test: anything up to 1080p60, Source only at 30 fps or less, no 1440p.
+  window.__dispatched = [];
+  (() => {
+    const store = (name, api) => ({ getName: () => name, ...api });
+    const live = { id: null };
+    const modules = {
+      1: { exports: { A: store('UserStore', { getCurrentUser: () => ({ id: 'me' }) }) } },
+      2: { exports: { A: store('ChannelStore', { getChannel: (id) => ({ id, guild_id: 'g' }) }) } },
+      3: { exports: { A: store('GuildStore', { getGuild: () => ({ premiumTier: 0 }) }) } },
+      4: { exports: { A: store('SelectedChannelStore', { getVoiceChannelId: () => 'vc' }) } },
+      5: { exports: { A: store('ApplicationStreamingSettingsStore', { getState: () => ({ preset: 1, resolution: 720, fps: 30, soundshareEnabled: true }) }) } },
+      6: { exports: { A: store('MediaEngineStore', { getGoLiveSource: () => (live.id ? { desktopSource: { id: live.id } } : null) }) } },
+      7: { exports: { h: { dispatch: (a) => window.__dispatched.push(a), subscribe() {}, register() {} } } },
+    };
+    const can = function (preset, res, fps) { /* canStreamWithSettings */ return res !== 1440 && (res !== 0 || fps <= 30); };
+    const factories = { 8: function () { return 'canStreamWithSettings'; } };
+    const req = (id) => (id === '8' ? { A: can } : modules[id]?.exports);
+    req.c = modules; req.m = factories;
+    window.webpackChunkdiscord_app = { push: ([, , cb]) => cb(req) };
+    window.__fakeGoLive = (id) => { live.id = id; };
+  })();
+</script>
+<script src="native-capture.js"></script>
+<script>
+  // Mimics Discord: getDisplayMedia, then show the track and count frames it delivers.
+  const out = document.getElementById('out');
+  const v = document.getElementById('v');
+  let stream, count = 0, perSec = [];
+  window.__results = perSec;
+  function onFrame() { count++; v.requestVideoFrameCallback(onFrame); }
+  setInterval(() => {
+    if (!stream) return;
+    perSec.push(count); count = 0;
+    const t = stream.getVideoTracks()[0];
+    out.textContent = `track: ${t.readyState} hint=${t.contentHint} ${t.constructor.name}\n` +
+      `fps per second: ${perSec.slice(-15).join(' ')}\nvideo: ${v.videoWidth}x${v.videoHeight}`;
+  }, 1000);
+  document.getElementById('go').onclick = async () => {
+    try {
+      stream = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: 30, height: 1080 } });
+      v.srcObject = stream;
+      v.requestVideoFrameCallback(onFrame);
+      stream.getVideoTracks()[0].addEventListener('ended', () => out.textContent += '\nENDED event');
+    } catch (e) { out.textContent = 'error: ' + e; }
+  };
+  document.getElementById('stop').onclick = () => { stream?.getTracks().forEach(t => t.stop()); out.textContent += '\nstopped'; stream = null; };
+</script>
+</body>
+</html>
