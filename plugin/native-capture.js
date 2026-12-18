@@ -295,6 +295,7 @@
     } catch { /* leave the placeholder */ }
   }
 
+  const SETUP_TEXT = `Streaming games smoothly needs a small helper program. ${host.exe ? 'Download it and open it once' : 'Open dorion-capture.exe once'}.`;
   const OPEN_HINT = "Open dorion-capture.exe from your browser's downloads.";
 
   /** Downloads the exe with the user's own browser, where a finished download can simply be
@@ -318,7 +319,7 @@
         padding: '16px', boxShadow: '0 8px 24px rgba(0,0,0,.5)',
       });
       const text = el('div', { margin: '8px 0 16px', lineHeight: '1.4' }, firstTime
-        ? `Streaming games smoothly needs a small helper program. ${host.exe ? 'Download it and open it once' : 'Open dorion-capture.exe once'}. This card then closes by itself.`
+        ? `${SETUP_TEXT} This card then closes by itself.`
         : 'If Dorion asks to open dorion-capture, allow it.');
       const buttons = el('div', { display: 'flex', flexWrap: 'wrap', gap: '8px' });
       // An iframe, so the page itself never navigates.
@@ -732,41 +733,64 @@
     link?.close();
   })();
 
-  /** Settings page: whether the helper runs, and buttons to start or download it. */
+  /** Settings page: setup, whether the helper runs, and its buttons. Everything happens in this
+   *  page; it never opens the setup card on top. */
   function settings() {
     const page = el('div', { color: 'var(--text-default, #dbdee1)', font: '14px gg sans, sans-serif', lineHeight: '1.4' });
     const status = el('div', { marginBottom: '12px' }, 'Checking...');
     const row = el('div', { display: 'flex', flexWrap: 'wrap', gap: '8px' });
     const note = el('div', { marginTop: '12px' });
+    const frame = el('iframe', { display: 'none' }); // opens the link type
+    let starting = false;
+    let removed = false;
+
     const button = (label, action) => {
       const b = el('button', {
-        background: '#5865f2', color: '#fff', border: 'none', borderRadius: '4px', padding: '8px 14px', cursor: 'pointer', font: 'inherit',
+        background: '#4e5058', color: '#fff', border: 'none', borderRadius: '4px', padding: '8px 14px', cursor: 'pointer', font: 'inherit',
       }, label);
       b.onclick = action;
       row.append(b);
       return b;
     };
-    const start = button('Start', async () => {
-      const link = await startHelper(false);
-      link?.close();
-      check();
-    });
-    if (host.exe) {
-      button('Download', () => {
-        download();
-        note.textContent = OPEN_HINT;
-      });
-    }
-    const other = [];
+    /** Connects to the helper, starting it first if needed. Resolves with null if that fails. */
+    const reach = async () => {
+      if (starting) return null;
+      starting = true;
+      note.textContent = '';
+      try {
+        const link = await connect().catch(() => null);
+        if (link) return link;
+        status.textContent = 'Starting dorion-capture...';
+        frame.src = 'about:blank';
+        setTimeout(() => { frame.src = HELPER_LINK; }, 0);
+        for (const end = Date.now() + 10000; Date.now() < end && page.isConnected;) {
+          const started = await connect().catch(() => null);
+          if (started) return started;
+          await new Promise((r) => setTimeout(r, 400));
+        }
+        note.textContent = "It hasn't started. If you moved or deleted dorion-capture.exe, open it once from its folder.";
+        return null;
+      } finally {
+        starting = false;
+        check();
+      }
+    };
+    const startIt = async () => { (await reach())?.close(); };
+
+    const start = button('Start', startIt);
+    const get = host.exe ? button('Download', () => {
+      download();
+      note.textContent = OPEN_HINT;
+    }) : null;
+    const have = button('I already have it', startIt);
     // These go through the exe: the page itself can't touch files or Windows settings.
-    const reach = () => connect().catch(() => startHelper(false));
-    other.push(button('Open folder', async () => {
+    const folder = button('Open folder', async () => {
       const link = await reach();
       if (!link) return;
       link.send({ cmd: 'folder' });
       setTimeout(() => link.close(), 500);
-    }));
-    other.push(button('Uninstall', async () => {
+    });
+    const uninstall = button('Uninstall', async () => {
       const link = await reach();
       if (!link) return;
       link.onjson = (msg) => {
@@ -778,28 +802,37 @@
         if (msg.event === 'removed' || msg.event === 'kept') link.close();
       };
       link.send({ cmd: 'uninstall' }); // the exe asks for confirmation
-    }));
-    for (const b of other) b.style.background = '#4e5058';
-    let removed = false;
+    });
+
     async function check() {
+      let running = false;
+      if (!removed) {
+        try { (await connect()).close(); running = true; } catch { /* not running */ }
+      }
       if (removed) {
         row.style.display = note.style.display = 'none';
         status.textContent = 'Uninstalled. Delete dorion-capture.exe in the folder that just opened, then delete this plugin in shelter.';
         return;
       }
-      let running = false;
-      try { (await connect()).close(); running = host.store.ready = true; } catch { /* not running */ }
-      if (removed) return check();
-      start.style.display = running ? 'none' : '';
-      for (const b of other) b.style.display = host.store.ready ? '' : 'none';
+      if (running) {
+        if (!host.store.ready) note.textContent = ''; // just set up
+        host.store.ready = true;
+      }
+      if (starting) return;
+      const ready = host.store.ready;
+      start.style.display = ready && !running ? '' : 'none';
+      have.style.display = ready ? 'none' : '';
+      folder.style.display = uninstall.style.display = ready ? '' : 'none';
+      start.style.background = '#5865f2';
+      if (get) get.style.background = ready ? '#4e5058' : '#5865f2';
       status.textContent = running ? 'dorion-capture is running. Go Live uses it.'
-        : host.store.ready ? 'dorion-capture is not running. Go Live starts it when needed.'
-          : 'dorion-capture is not set up yet. Open dorion-capture.exe once.';
+        : ready ? 'dorion-capture is not running. Go Live starts it when needed.' : SETUP_TEXT;
     }
-    page.append(status, row, note);
+    for (const b of [start, have, folder, uninstall]) b.style.display = 'none'; // until checked
+    page.append(status, row, note, frame);
     check();
     // Keep it current while the page is open.
-    const timer = setInterval(() => { if (page.isConnected) check(); else clearInterval(timer); }, 4000);
+    const timer = setInterval(() => { if (page.isConnected) check(); else clearInterval(timer); }, 2000);
     return page;
   }
 
