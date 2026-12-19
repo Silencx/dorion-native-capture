@@ -357,6 +357,29 @@ const start = (host) => {
     });
   }
 
+  // The picker's last choices. Discord's web version forgets its stream settings, so they are kept
+  // here: in shelter's storage, or (Dorion plugin) in the page's localStorage, which Discord hides
+  // from its own window but not from a frame.
+  const CHOICE_KEY = 'native-capture';
+  function withStorage(use) {
+    const frame = el('iframe', { display: 'none' });
+    try {
+      document.body.append(frame);
+      return use(frame.contentWindow.localStorage);
+    } catch { return null; } finally { frame.remove(); }
+  }
+  function loadChoice() {
+    try {
+      const text = host.shelter ? host.store.choice : withStorage((s) => s.getItem(CHOICE_KEY));
+      return JSON.parse(text || '{}') ?? {};
+    } catch { return {}; }
+  }
+  function saveChoice(change) {
+    const text = JSON.stringify({ ...loadChoice(), ...change });
+    if (host.shelter) host.store.choice = text;
+    else withStorage((s) => s.setItem(CHOICE_KEY, text));
+  }
+
   /** Resolves with { window, resolution, fps, audio } | 'normal' | null (cancelled).
    *  `wantAudio`: whether Discord asked for sound (its stream audio setting). */
   function pick(link, wantAudio) {
@@ -385,7 +408,10 @@ const start = (host) => {
         background: '#1e1f22', color: '#dbdee1', border: '1px solid #3f4147', borderRadius: '4px', padding: '6px 8px', font: 'inherit',
       });
 
-      // Quality: only what Discord allows this account, defaulting to its last setting.
+      // Quality: only what Discord allows this account. Starts with the last choice made here, or
+      // else Discord's own setting. Only changes by the user are saved, so a server that allows
+      // less doesn't overwrite the choice.
+      const last = loadChoice();
       const q = discord.options();
       // If the quality choice can't be offered, say why in the helper's debug log (when it's on).
       if (!q) {
@@ -396,22 +422,28 @@ const start = (host) => {
       if (q) {
         const okRes = discord.RESOLUTIONS.filter(([r]) => discord.FPS.some(([f]) => q.allowed(r, f)));
         for (const [v, label] of okRes) resSel.append(new Option(label, String(v)));
+        let wantFps = last.fps ?? q.current.fps;
         const fillFps = () => {
           const r = Number(resSel.value);
-          const keep = Number(fpsSel.value) || q.current.fps;
+          const ok = discord.FPS.filter(([f]) => q.allowed(r, f));
           fpsSel.textContent = '';
-          for (const [v, label] of discord.FPS) if (q.allowed(r, v)) fpsSel.append(new Option(label, String(v)));
-          if ([...fpsSel.options].some((o) => Number(o.value) === keep)) fpsSel.value = String(keep);
+          for (const [v, label] of ok) fpsSel.append(new Option(label, String(v)));
+          // The wanted rate, or the closest one below it that is allowed.
+          const best = ok.filter(([f]) => f <= wantFps).pop() ?? ok[0];
+          if (best) fpsSel.value = String(best[0]);
         };
-        if (okRes.some(([r]) => r === q.current.resolution)) resSel.value = String(q.current.resolution);
+        const wantRes = [last.resolution, q.current.resolution].find((v) => okRes.some(([r]) => r === v));
+        if (wantRes != null) resSel.value = String(wantRes);
         fillFps();
-        resSel.onchange = fillFps;
+        resSel.onchange = () => { saveChoice({ resolution: Number(resSel.value) }); fillFps(); };
+        fpsSel.onchange = () => { wantFps = Number(fpsSel.value); saveChoice({ fps: wantFps }); };
         if (okRes.length) quality.append(el('span', { fontSize: '12px', color: '#b5bac1' }, 'Quality'), resSel, fpsSel);
       }
       // Stream audio: only the shared app's sound (needs a track generator for audio).
       const sound = el('input', { margin: '0', cursor: 'pointer' });
       sound.type = 'checkbox';
-      sound.checked = !!wantAudio;
+      sound.checked = last.audio ?? !!wantAudio;
+      sound.onchange = () => saveChoice({ audio: sound.checked });
       if (typeof MediaStreamTrackGenerator === 'function') {
         const label = el('label', { display: 'flex', gap: '6px', alignItems: 'center', fontSize: '12px', color: '#b5bac1', cursor: 'pointer' });
         label.append(sound, 'Stream audio');

@@ -1,6 +1,8 @@
 // Builds the shelter plugin folder (../shelter: plugin.js, plugin.json, dorion-capture.exe) from
 // native-capture.js and the helper, which it builds first (needs Rust).
-// Run: node plugin/build-shelter.mjs [owner/repo | exe url]
+// Run: node plugin/build-shelter.mjs [--keep-exe] [owner/repo | exe url]
+// --keep-exe leaves the exe in ../shelter as it is. Use it when only the plugin changed: Windows
+// trusts an unsigned exe by its exact contents, so every new build starts with a warning again.
 // With a repository (or url) given, the plugin's Download button gets the exe from there. The link to add in shelter is then
 //   https://raw.githubusercontent.com/<owner>/<repo>/HEAD/shelter/
 import { execFileSync } from 'node:child_process';
@@ -11,7 +13,9 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const dir = path.dirname(fileURLToPath(import.meta.url));
-const arg = process.argv[2] ?? '';
+const args = process.argv.slice(2);
+const keepExe = args.includes('--keep-exe');
+const arg = args.find((a) => a !== '--keep-exe') ?? '';
 const isUrl = /^https?:\/\//.test(arg);
 const repo = isUrl ? '' : arg;
 if (repo && !/^[\w.-]+\/[\w.-]+$/.test(repo)) throw new Error('expected owner/repo or a url');
@@ -20,10 +24,9 @@ const url = isUrl ? arg : repo ? `https://raw.githubusercontent.com/${repo}/HEAD
 // and the C runtime is built in (not every PC has it).
 const crate = path.join(dir, '..', 'dorion-capture');
 const remap = [[path.join(dir, '..'), 'src'], [os.homedir(), 'home']].map(([from, to]) => `--remap-path-prefix=${from}=${to}`);
-execFileSync('cargo', ['build', '--release', '--quiet'], {
+if (!keepExe) execFileSync('cargo', ['build', '--release', '--quiet'], {
   cwd: crate, stdio: 'inherit', env: { ...process.env, CARGO_ENCODED_RUSTFLAGS: ['-Ctarget-feature=+crt-static', ...remap].join('\x1f') },
 });
-const exeFile = fs.readFileSync(path.join(dir, '..', 'dorion-capture', 'target', 'release', 'dorion-capture.exe'));
 const exe = url ? { url } : null;
 
 const source = fs.readFileSync(path.join(dir, 'native-capture.js'), 'utf8').replaceAll('\r\n', '\n');
@@ -52,6 +55,6 @@ const manifest = {
 const out = path.join(dir, '..', 'shelter');
 fs.mkdirSync(out, { recursive: true });
 fs.writeFileSync(path.join(out, 'plugin.js'), js);
-fs.writeFileSync(path.join(out, 'dorion-capture.exe'), exeFile);
+if (!keepExe) fs.copyFileSync(path.join(crate, 'target', 'release', 'dorion-capture.exe'), path.join(out, 'dorion-capture.exe'));
 fs.writeFileSync(path.join(out, 'plugin.json'), JSON.stringify(manifest, null, 2) + '\n');
 console.log('shelter plugin built', url || '(no download address yet)');
