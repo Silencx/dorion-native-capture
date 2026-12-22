@@ -1,9 +1,9 @@
-//! dorion-capture: native window capture for Dorion's Go Live.
+//! dorion-capture: native window and screen capture for Dorion's Go Live.
 //!
-//! Captures a window with Windows Graphics Capture (keeps delivering frames while a game is in
+//! Captures a window or a whole screen with Windows Graphics Capture (keeps delivering frames while a game is in
 //! front, unlike WebView2's capture), scales it down and converts it to NV12 on the GPU, and
 //! streams it to the Dorion plugin over a WebSocket on 127.0.0.1. Only pages from discord.com
-//! may connect, and only windows from the shareable list can be previewed or captured.
+//! may connect, and only windows and screens from the shareable list can be previewed or captured.
 //! The plugin starts it when Go Live is used, and it exits once Dorion is closed. See setup.rs
 //! for the one-time setup and removal.
 
@@ -12,6 +12,8 @@
 mod audio;
 mod convert;
 mod gpu;
+mod processes;
+mod screens;
 mod setup;
 mod thumb;
 
@@ -32,9 +34,10 @@ use windows_capture::capture::{CaptureControl, Context, GraphicsCaptureApiHandle
 use windows_capture::frame::Frame;
 use windows_capture::graphics_capture_api::InternalCaptureControl;
 use windows_capture::settings::{
-    ColorFormat, CursorCaptureSettings, DirtyRegionSettings, DrawBorderSettings,
+    ColorFormat, CursorCaptureSettings, DirtyRegionSettings, DrawBorderSettings, GraphicsCaptureItemType,
     MinimumUpdateIntervalSettings, SecondaryWindowSettings, Settings,
 };
+use windows_capture::monitor::Monitor;
 use windows_capture::window::Window;
 
 const PORT: u16 = 47823;
@@ -132,23 +135,8 @@ fn exit_when_unused() {
 }
 
 fn dorion_running() -> bool {
-    use windows::Win32::Foundation::CloseHandle;
-    use windows::Win32::System::Diagnostics::ToolHelp::*;
-    unsafe {
-        let Ok(snapshot) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else {
-            return true; // unknown: keep running
-        };
-        let mut entry = PROCESSENTRY32W { dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
-        let mut found = false;
-        let mut more = Process32FirstW(snapshot, &mut entry).is_ok();
-        while more && !found {
-            let len = entry.szExeFile.iter().position(|&c| c == 0).unwrap_or(entry.szExeFile.len());
-            found = String::from_utf16_lossy(&entry.szExeFile[..len]).eq_ignore_ascii_case("dorion.exe");
-            more = Process32NextW(snapshot, &mut entry).is_ok();
-        }
-        let _ = CloseHandle(snapshot);
-        found
-    }
+    // Unknown: keep running.
+    processes::list().is_none_or(|all| processes::dorion(&all).is_some())
 }
 
 fn log(msg: &str) {
@@ -219,6 +207,8 @@ struct Flags {
     fps: u32,
     /// Shared with the connection, so `resize` takes effect on the next frame.
     max_height: Arc<AtomicU32>,
+    /// The level of normal white, for an HDR screen.
+    white: f32,
 }
 
 struct Capture {
@@ -264,7 +254,7 @@ impl GraphicsCaptureApiHandler for Capture {
         if !self.gpu.as_ref().is_some_and(|g| g.matches(src, dst)) {
             // First frame, or the window changed size: (re)build the GPU pipeline.
             self.gpu = None;
-            self.gpu = Some(gpu::Converter::new(frame.device(), frame.device_context(), frame.desc().Format, src, dst)?);
+            self.gpu = Some(gpu::Converter::new(frame.device(), frame.device_context(), frame.desc().Format, src, dst, self.flags.white)?);
             log(&format!("pipeline {}x{} -> {}x{}", src.0, src.1, dst.0, dst.1));
         }
         let ts = self.start.elapsed().as_micros() as u64;
@@ -356,14 +346,15 @@ fn handle_client(stream: TcpStream) -> Result<(), Error> {
                                 capture_no,
                                 fps: fps.clamp(1, 60),
                                 max_height: height.clone(),
+                                white: 1.0,
                             };
                             match start_capture(&id, flags) {
-                                Ok((c, pid)) => {
+                                Ok((c, target)) => {
                                     running = Some(c);
                                     frames = Some(rx);
                                     send_json(&mut ws, &json!({ "event": "started" }))?;
                                     if audio {
-                                        match audio::start(pid, Instant::now(), audio_tx.clone()) {
+                                        match audio::start(target, Instant::now(), audio_tx.clone()) {
                                             Ok(a) => sound = Some(a),
                                             Err(e) => {
                                                 log(&format!("audio failed: {e}"));
@@ -383,13 +374,13 @@ fn handle_client(stream: TcpStream) -> Result<(), Error> {
                             let job = thumb_job.fetch_add(1, Ordering::SeqCst) + 1;
                             let current = thumb_job.clone();
                             std::thread::spawn(move || {
-                                let windows = shareable_windows();
+                                let sources = shareable();
                                 for id in ids.iter().take(MAX_THUMBS) {
                                     if current.load(Ordering::SeqCst) != job {
                                         break;
                                     }
-                                    let window = windows.iter().find(|(w, _, _)| hwnd_id(w) == *id);
-                                    let msg = match window.and_then(|(w, _, _)| thumb::capture(*w)) {
+                                    let source = sources.iter().find(|(s, _, _)| s.id() == *id);
+                                    let msg = match source.and_then(|(s, _, _)| thumb::capture(*s)) {
                                         Some((w, h, nv12)) => json!({ "event": "thumb", "id": id, "width": w, "height": h, "nv12": convert::base64(&nv12) }),
                                         None => json!({ "event": "thumb", "id": id }),
                                     };
@@ -493,50 +484,86 @@ fn stop(running: &mut Option<Running>) {
     }
 }
 
-/// Starts capturing window id; also returns its process id (for the sound).
-fn start_capture(id: &str, flags: Flags) -> Result<(Running, u32), Error> {
-    let window = shareable_windows()
+/// Starts capturing source id; also returns what its sound is.
+fn start_capture(id: &str, mut flags: Flags) -> Result<(Running, audio::Target), Error> {
+    let source = shareable()
         .into_iter()
-        .find(|(w, _, _)| hwnd_id(w) == id)
-        .map(|(w, _, _)| w)
+        .find(|(s, _, _)| s.id() == id)
+        .map(|(s, _, _)| s)
         .ok_or("that window is gone or can't be shared")?;
-    let pid = window.process_id()?;
+    let (format, white) = source.color();
+    flags.white = white;
+    match source {
+        Source::Window(w) => Ok((capture_item(w, format, flags)?, audio::Target::App(w.process_id()?))),
+        Source::Screen(m) => Ok((capture_item(m, format, flags)?, everything_but_dorion())),
+    }
+}
+
+fn capture_item<T>(item: T, format: ColorFormat, flags: Flags) -> Result<Running, Error>
+where
+    T: TryInto<GraphicsCaptureItemType> + Send + 'static,
+{
     let settings = Settings::new(
-        window,
+        item,
         CursorCaptureSettings::WithCursor,
         DrawBorderSettings::WithoutBorder,
         SecondaryWindowSettings::Default,
         MinimumUpdateIntervalSettings::Default,
         DirtyRegionSettings::Default,
-        ColorFormat::Bgra8,
+        format,
         flags,
     );
-    Ok((Capture::start_free_threaded(settings)?, pid))
+    Ok(Capture::start_free_threaded(settings)?)
 }
 
-fn hwnd_id(w: &Window) -> String {
-    (w.as_raw_hwnd() as usize).to_string()
+/// The sound for a whole screen. Dorion plays the voice chat through WebView2, so that is the
+/// process to leave out: viewers would hear themselves otherwise.
+fn everything_but_dorion() -> audio::Target {
+    let all = processes::list().unwrap_or_default();
+    let dorion = processes::dorion(&all);
+    let webview = dorion.and_then(|pid| processes::webviews_of(&all, pid).first().copied());
+    audio::Target::AllBut(webview.or(dorion).unwrap_or_else(std::process::id))
 }
 
-/// The windows the plugin may list, preview and capture: (window, title, process). Capture
-/// and previews only accept ids from this list, so nothing else can be captured by id.
-fn shareable_windows() -> Vec<(Window, String, String)> {
-    // For local testing only: just windows whose title contains this text (unset normally).
+/// Something that can be shared.
+#[derive(Clone, Copy)]
+enum Source {
+    Window(Window),
+    Screen(Monitor),
+}
+
+impl Source {
+    fn id(&self) -> String {
+        match self {
+            Source::Window(w) => (w.as_raw_hwnd() as usize).to_string(),
+            Source::Screen(m) => format!("screen:{}", m.as_raw_hmonitor() as usize),
+        }
+    }
+
+    /// The format to capture in, and the level of normal white in it.
+    fn color(&self) -> (ColorFormat, f32) {
+        match self {
+            Source::Screen(m) if let Some(white) = screens::hdr_white(m) => (ColorFormat::Rgba16F, white),
+            _ => (ColorFormat::Bgra8, 1.0), // Windows gives windows in normal brightness
+        }
+    }
+}
+
+/// What the plugin may list, preview and capture: (source, title, process). Capture and previews
+/// only accept ids from this list, so nothing else can be captured by id.
+fn shareable() -> Vec<(Source, String, String)> {
+    // For local testing only: just sources whose title contains this text (unset normally).
     let only = std::env::var("DORION_CAPTURE_TEST_ONLY").ok().map(|s| s.to_lowercase());
-    let Ok(windows) = Window::enumerate() else { return Vec::new() };
-    windows
-        .into_iter()
-        .filter_map(|w| {
-            let Ok(title) = w.title() else { return None };
-            let process = process_name(&w);
-            if title.trim().is_empty() || HIDDEN_PROCESSES.contains(&process.to_lowercase().as_str()) {
-                return None;
-            }
-            if only.as_ref().is_some_and(|o| !title.to_lowercase().contains(o)) {
-                return None;
-            }
-            Some((w, title, process))
-        })
+    let screens = screens::list().into_iter().map(|(m, title)| (Source::Screen(m), title, "Whole screen".to_string()));
+    let windows = Window::enumerate().unwrap_or_default().into_iter().filter_map(|w| {
+        let title = w.title().ok()?;
+        let process = process_name(&w);
+        let hidden = title.trim().is_empty() || HIDDEN_PROCESSES.contains(&process.to_lowercase().as_str());
+        (!hidden).then_some((Source::Window(w), title, process))
+    });
+    screens
+        .chain(windows)
+        .filter(|(_, title, _)| only.as_ref().is_none_or(|o| title.to_lowercase().contains(o)))
         .collect()
 }
 
@@ -564,9 +591,9 @@ fn process_name(w: &Window) -> String {
 }
 
 fn list_windows() -> serde_json::Value {
-    let out: Vec<_> = shareable_windows()
+    let out: Vec<_> = shareable()
         .iter()
-        .map(|(w, title, process)| json!({ "id": hwnd_id(w), "title": title, "process": process }))
+        .map(|(s, title, process)| json!({ "id": s.id(), "title": title, "process": process }))
         .collect();
     json!({ "event": "windows", "windows": out })
 }

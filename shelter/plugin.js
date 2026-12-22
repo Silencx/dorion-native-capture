@@ -392,7 +392,7 @@ const start = (host) => {
         background: '#313338', color: '#dbdee1', borderRadius: '8px', width: 'min(760px, 92vw)',
         maxHeight: '82vh', display: 'flex', flexDirection: 'column', boxShadow: '0 8px 24px rgba(0,0,0,.5)',
       });
-      const head = el('div', { padding: '16px 16px 4px', fontSize: '18px', fontWeight: '600', color: '#f2f3f5' }, 'Share a window (native capture)');
+      const head = el('div', { padding: '16px 16px 4px', fontSize: '18px', fontWeight: '600', color: '#f2f3f5' }, 'Share a window or screen (native capture)');
       const sub = el('div', { padding: '0 16px 10px', fontSize: '12px', color: '#b5bac1' }, 'Keeps streaming smoothly while the game is in front.');
       const grid = el('div', {
         overflowY: 'auto', padding: '4px 12px 12px', display: 'grid', gap: '10px',
@@ -447,7 +447,7 @@ const start = (host) => {
       if (typeof MediaStreamTrackGenerator === 'function') {
         const label = el('label', { display: 'flex', gap: '6px', alignItems: 'center', fontSize: '12px', color: '#b5bac1', cursor: 'pointer' });
         label.append(sound, 'Stream audio');
-        label.title = "Only the shared app's sound";
+        label.title = "A window: only that app's sound. A whole screen: all sound except Dorion's.";
         quality.append(label);
       }
 
@@ -467,7 +467,21 @@ const start = (host) => {
         else if (msg.event === 'thumb' && msg.nv12 && canvases.has(msg.id)) drawThumb(canvases.get(msg.id), msg);
       };
 
+      // The plugin updates itself, the exe doesn't. Versions without whole screens are too old.
+      const update = el('div', {
+        display: 'none', margin: '0 16px 10px', padding: '8px 10px', gap: '10px', alignItems: 'center',
+        background: '#2b2d31', borderRadius: '4px', fontSize: '12px',
+      });
+      if (host.exe) {
+        const get = btn('Download');
+        get.onclick = download;
+        update.append(el('span', { flex: '1' }, 'There is a new dorion-capture.exe, with whole screens and sound for more apps. '
+          + "Download it, open it from your browser's downloads, then use Go Live again."), get);
+      }
+
       function show(windows) {
+        const old = !windows.some((w) => String(w.id).startsWith('screen:'));
+        update.style.display = old && host.exe ? 'flex' : 'none';
         grid.textContent = '';
         canvases = new Map();
         for (const w of windows) {
@@ -507,7 +521,7 @@ const start = (host) => {
       }
 
       foot.append(quality, refresh, normal, cancel);
-      box.append(head, sub, grid, foot);
+      box.append(head, sub, update, grid, foot);
       overlay.append(box);
       document.body.append(overlay);
       load();
@@ -708,7 +722,8 @@ const start = (host) => {
     const v = typeof options.video === 'object' ? options.video : {};
     let fps = Math.min(60, Math.max(5, Math.round(num(v.frameRate, 30))));
     let maxHeight = Math.min(2160, Math.max(360, Math.round(num(v.height, 1080))));
-    const sourceId = `window:${choice.window.id}:0`;
+    // Screens already have "screen:" in their id.
+    const sourceId = String(choice.window.id).startsWith('screen:') ? `${choice.window.id}:0` : `window:${choice.window.id}:0`;
     if (choice.resolution != null && choice.fps != null) {
       // Quality picked in our list: capture at that size and rate, and tell Discord.
       fps = choice.fps;
