@@ -57,7 +57,7 @@ const HIDDEN_PROCESSES: [&str; 5] = [
 ];
 
 /// Lets the plugin see that this exe is too old. Raise it together with EXE_VERSION in the plugin.
-const VERSION: u32 = 2;
+const VERSION: u32 = 3;
 /// Open connections allowed at once (the plugin uses one, plus a short one for a report).
 const MAX_CLIENTS: usize = 8;
 /// Largest command accepted from the plugin; commands are small JSON.

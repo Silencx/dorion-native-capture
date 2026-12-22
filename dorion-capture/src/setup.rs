@@ -220,10 +220,16 @@ fn set_up(me: &Path) -> Result<bool, Error> {
     let listener = crate::listen().ok_or("another program uses the helper's port")?;
     std::thread::spawn(move || crate::accept(listener));
 
-    // A plugin that connects while Dorion's folder has none must come from shelter; it retries
-    // every two seconds at most while it waits for this exe.
     let plugins = plugin_dir()?;
     let installed = plugins.join(PLUGIN_FILE).exists();
+    // Set up with shelter before (a newer or moved exe): the plugin is there, but only connects
+    // for Go Live. A second copy in Dorion's folder would keep shelter's from loading.
+    if !installed && get_string(LINK_KEY, SHELTER_VALUE).is_some() {
+        return Ok(true);
+    }
+
+    // A plugin that connects while Dorion's folder has none must come from shelter; it retries
+    // every two seconds at most while it waits for this exe.
     for _ in 0..50 {
         if installed || crate::PLUGIN_SEEN.load(Ordering::SeqCst) {
             break;
