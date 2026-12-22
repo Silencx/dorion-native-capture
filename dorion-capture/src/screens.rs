@@ -1,8 +1,8 @@
 //! Whole screens: their names for the picker, and how bright "white" is when HDR is on.
 //!
-//! An HDR screen is captured with its full brightness range. Normal (SDR) white sits well above
-//! 1.0 there, by the "SDR content brightness" slider in Windows, so it has to be scaled back or
-//! viewers see a washed-out picture. See gpu.rs.
+//! With HDR, screens and windows are captured with their full brightness range. Normal (SDR)
+//! white sits well above 1.0 there, by the "SDR content brightness" slider in Windows,
+//! so it has to be scaled back or viewers see a washed-out picture. See gpu.rs.
 
 use windows::Win32::Devices::Display::*;
 use windows::Win32::Foundation::ERROR_SUCCESS;

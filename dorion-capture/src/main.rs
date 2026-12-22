@@ -57,9 +57,11 @@ const HIDDEN_PROCESSES: [&str; 5] = [
 ];
 
 /// Lets the plugin see that this exe is too old. Raise it together with EXE_VERSION in the plugin.
-const VERSION: u32 = 3;
+const VERSION: u32 = 4;
 /// Open connections allowed at once (the plugin uses one, plus a short one for a report).
 const MAX_CLIENTS: usize = 8;
+/// How often to look up the level of normal white again.
+const WHITE_CHECK: Duration = Duration::from_millis(500);
 /// Largest command accepted from the plugin; commands are small JSON.
 const MAX_COMMAND_BYTES: usize = 256 * 1024;
 /// Most windows previewed per request.
@@ -218,12 +220,13 @@ struct Flags {
     fps: u32,
     /// Shared with the connection, so `resize` takes effect on the next frame.
     max_height: Arc<AtomicU32>,
-    /// The level of normal white, for an HDR screen.
-    white: f32,
+    source: Source,
 }
 
 struct Capture {
     flags: Flags,
+    /// The level of normal white in the frames, and when it was last looked up.
+    white: (f32, Instant),
     start: Instant,
     next_due: Option<Instant>,
     gpu: Option<gpu::Converter>,
@@ -236,7 +239,9 @@ impl GraphicsCaptureApiHandler for Capture {
     type Error = Error;
 
     fn new(ctx: Context<Self::Flags>) -> Result<Self, Self::Error> {
-        Ok(Self { flags: ctx.flags, start: Instant::now(), next_due: None, gpu: None, stats: (0, 0, 0, 0.0, Instant::now()) })
+        let now = Instant::now();
+        let white = (ctx.flags.source.white().unwrap_or(1.0), now);
+        Ok(Self { flags: ctx.flags, white, start: now, next_due: None, gpu: None, stats: (0, 0, 0, 0.0, now) })
     }
 
     fn on_frame_arrived(
@@ -260,12 +265,16 @@ impl GraphicsCaptureApiHandler for Capture {
             Some(due) if now < due + interval => self.next_due = Some(due + interval),
             _ => self.next_due = Some(now + interval),
         }
+        // The window can move to another screen, and the brightness or HDR itself can be changed.
+        if self.white.1.elapsed() >= WHITE_CHECK {
+            self.white = (self.flags.source.white().unwrap_or(self.white.0), Instant::now());
+        }
         let src = (frame.width(), frame.height());
         let dst = convert::target_size(src.0, src.1, self.flags.max_height.load(Ordering::Relaxed));
         if !self.gpu.as_ref().is_some_and(|g| g.matches(src, dst)) {
             // First frame, or the window changed size: (re)build the GPU pipeline.
             self.gpu = None;
-            self.gpu = Some(gpu::Converter::new(frame.device(), frame.device_context(), frame.desc().Format, src, dst, self.flags.white)?);
+            self.gpu = Some(gpu::Converter::new(frame.device(), frame.device_context(), frame.desc().Format, src, dst)?);
             log(&format!("pipeline {}x{} -> {}x{}", src.0, src.1, dst.0, dst.1));
         }
         let ts = self.start.elapsed().as_micros() as u64;
@@ -274,7 +283,7 @@ impl GraphicsCaptureApiHandler for Capture {
         msg.extend_from_slice(&dst.0.to_le_bytes());
         msg.extend_from_slice(&dst.1.to_le_bytes());
         msg.extend_from_slice(&[0; 8]); // timestamp, filled in below
-        let ready = self.gpu.as_mut().unwrap().push(frame.as_raw_texture(), ts, &mut msg)?;
+        let ready = self.gpu.as_mut().unwrap().push(frame.as_raw_texture(), self.white.0, ts, &mut msg)?;
         self.stats.1 += 1;
         self.stats.3 += now.elapsed().as_secs_f64() * 1000.0;
 
@@ -351,13 +360,13 @@ fn handle_client(stream: TcpStream) -> Result<(), Error> {
                             let (tx, rx) = mpsc::sync_channel(1);
                             height.store(max_height.clamp(144, 2160), Ordering::Relaxed);
                             capture_no += 1;
-                            let flags = Flags {
+                            let flags = |source| Flags {
+                                source,
                                 frames: tx,
                                 events: ev_tx.clone(),
                                 capture_no,
                                 fps: fps.clamp(1, 60),
                                 max_height: height.clone(),
-                                white: 1.0,
                             };
                             match start_capture(&id, flags) {
                                 Ok((c, target)) => {
@@ -496,14 +505,13 @@ fn stop(running: &mut Option<Running>) {
 }
 
 /// Starts capturing source id; also returns what its sound is.
-fn start_capture(id: &str, mut flags: Flags) -> Result<(Running, audio::Target), Error> {
+fn start_capture(id: &str, flags: impl FnOnce(Source) -> Flags) -> Result<(Running, audio::Target), Error> {
     let source = shareable()
         .into_iter()
         .find(|(s, _, _)| s.id() == id)
         .map(|(s, _, _)| s)
         .ok_or("that window is gone or can't be shared")?;
-    let (format, white) = source.color();
-    flags.white = white;
+    let (format, flags) = (source.format(), flags(source));
     match source {
         Source::Window(w) => Ok((capture_item(w, format, flags)?, audio::Target::App(w.process_id()?))),
         Source::Screen(m) => Ok((capture_item(m, format, flags)?, everything_but_dorion())),
@@ -551,12 +559,24 @@ impl Source {
         }
     }
 
-    /// The format to capture in, and the level of normal white in it.
-    fn color(&self) -> (ColorFormat, f32) {
-        match self {
-            Source::Screen(m) if let Some(white) = screens::hdr_white(m) => (ColorFormat::Rgba16F, white),
-            _ => (ColorFormat::Bgra8, 1.0), // Windows gives windows in normal brightness
-        }
+    /// The format to capture in. With HDR, only the full brightness range gives the right colors:
+    /// otherwise Windows cuts off everything above 80 nits, and HDR games look washed out.
+    /// A window can move to an HDR screen while it is shared, so any HDR screen counts for it.
+    fn format(&self) -> ColorFormat {
+        let hdr = match self {
+            Source::Screen(m) => screens::hdr_white(m).is_some(),
+            Source::Window(_) => Monitor::enumerate().unwrap_or_default().iter().any(|m| screens::hdr_white(m).is_some()),
+        };
+        if hdr { ColorFormat::Rgba16F } else { ColorFormat::Bgra8 }
+    }
+
+    /// The level of normal white on the screen this is on now. None if it is on no screen (minimized).
+    fn white(&self) -> Option<f32> {
+        let monitor = match self {
+            Source::Screen(m) => *m,
+            Source::Window(w) => w.monitor()?,
+        };
+        Some(screens::hdr_white(&monitor).unwrap_or(1.0))
     }
 }
 

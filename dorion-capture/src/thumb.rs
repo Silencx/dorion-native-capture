@@ -43,9 +43,9 @@ impl GraphicsCaptureApiHandler for Thumb {
         let src = (frame.width(), frame.height());
         let h = MAX_H.min((MAX_W as u64 * src.1 as u64 / src.0.max(1) as u64) as u32).max(2);
         let dst = convert::target_size(src.0, src.1, h);
-        let mut conv = gpu::Converter::new(frame.device(), frame.device_context(), frame.desc().Format, src, dst, self.white)?;
+        let mut conv = gpu::Converter::new(frame.device(), frame.device_context(), frame.desc().Format, src, dst)?;
         let mut out = Vec::with_capacity(convert::nv12_len(dst.0, dst.1));
-        conv.snapshot(frame.as_raw_texture(), &mut out)?;
+        conv.snapshot(frame.as_raw_texture(), self.white, &mut out)?;
         let _ = self.tx.send((dst.0, dst.1, out));
         control.stop();
         Ok(())
@@ -64,7 +64,7 @@ pub fn capture(source: Source) -> Option<Preview> {
 
 fn take<T: TryInto<GraphicsCaptureItemType> + Send + 'static>(item: T, source: &Source) -> Option<Preview> {
     let (tx, rx) = mpsc::channel();
-    let (format, white) = source.color();
+    let (format, white) = (source.format(), source.white().unwrap_or(1.0));
     let settings = Settings::new(
         item,
         CursorCaptureSettings::WithoutCursor,

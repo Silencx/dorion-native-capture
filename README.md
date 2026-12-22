@@ -8,7 +8,7 @@ capture with a small helper program that uses Windows Graphics Capture.
 
 - Keeps streaming while the game is in front
 - Windows and whole screens in their own tabs, with previews
-- HDR screens keep normal brightness for viewers
+- HDR screens and HDR games keep normal colors for viewers
 - Resolution and frame rate choice, limited to what Discord allows your account
 - Stream audio from the shared app only, or everything except Dorion for a whole screen
 

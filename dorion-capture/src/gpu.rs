@@ -5,8 +5,8 @@
 //! textures that are read two frames later, so the CPU never waits on the GPU and the game's
 //! GPU work is never stalled.
 //!
-//! Frames of an HDR screen (16-bit float) first go through a small shader that brings them back to
-//! normal brightness.
+//! When a screen uses HDR, frames come in 16-bit float. Those first go through a small shader
+//! that brings them back to normal brightness.
 
 use windows::core::{s, Interface, PCSTR};
 use windows::Win32::Graphics::Direct3D::Fxc::{D3DCompile, D3DCOMPILE_OPTIMIZATION_LEVEL3};
@@ -18,7 +18,7 @@ use windows::Win32::Graphics::Dxgi::DXGI_ERROR_WAS_STILL_DRAWING;
 type Result<T> = windows::core::Result<T>;
 
 const RING: usize = 3;
-/// Linear light, 1.0 = 80 nits: how Windows delivers HDR screens.
+/// Linear light, 1.0 = 80 nits: how Windows delivers HDR frames.
 const HDR_FORMAT: DXGI_FORMAT = DXGI_FORMAT_R16G16B16A16_FLOAT;
 
 pub struct Converter {
@@ -40,14 +40,12 @@ pub struct Converter {
 }
 
 impl Converter {
-    /// `white`: the level of normal white in the frames (only used for HDR frames).
     pub fn new(
         device: &ID3D11Device,
         context: &ID3D11DeviceContext,
         src_format: DXGI_FORMAT,
         src_size: (u32, u32),
         dst_size: (u32, u32),
-        white: f32,
     ) -> Result<Self> {
         unsafe {
             let video_device: ID3D11VideoDevice = device.cast()?;
@@ -75,7 +73,7 @@ impl Converter {
                 (D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0) as u32,
                 0,
             )?;
-            let hdr = if src_format == HDR_FORMAT { Some(Hdr::new(device, src_size, &input_tex, white)?) } else { None };
+            let hdr = if src_format == HDR_FORMAT { Some(Hdr::new(device, src_size, &input_tex)?) } else { None };
             let in_desc = D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC {
                 FourCC: 0,
                 ViewDimension: D3D11_VPIV_DIMENSION_TEXTURE2D,
@@ -136,10 +134,11 @@ impl Converter {
 
     /// Queues `frame` for conversion and returns an older, finished frame if one is ready,
     /// as (timestamp, NV12 bytes appended to `out`).
-    pub fn push(&mut self, frame: &ID3D11Texture2D, ts: u64, out: &mut Vec<u8>) -> Result<Option<u64>> {
+    /// `white`: the level of normal white in the frame (only used for HDR frames).
+    pub fn push(&mut self, frame: &ID3D11Texture2D, white: f32, ts: u64, out: &mut Vec<u8>) -> Result<Option<u64>> {
         let slot = self.next;
         self.next = (self.next + 1) % RING;
-        self.convert_into(frame, slot)?;
+        self.convert_into(frame, white, slot)?;
         self.staged_ts[slot] = Some(ts);
 
         // Read the oldest one (queued RING-1 frames ago) if the GPU is done with it.
@@ -154,16 +153,16 @@ impl Converter {
 
     /// Converts one frame and waits for it: for a one-off small picture (window preview), not
     /// for streaming. Appends the NV12 bytes to `out`.
-    pub fn snapshot(&mut self, frame: &ID3D11Texture2D, out: &mut Vec<u8>) -> Result<()> {
-        self.convert_into(frame, 0)?;
+    pub fn snapshot(&mut self, frame: &ID3D11Texture2D, white: f32, out: &mut Vec<u8>) -> Result<()> {
+        self.convert_into(frame, white, 0)?;
         self.read(0, true, out)?;
         Ok(())
     }
 
-    fn convert_into(&mut self, frame: &ID3D11Texture2D, slot: usize) -> Result<()> {
+    fn convert_into(&mut self, frame: &ID3D11Texture2D, white: f32, slot: usize) -> Result<()> {
         unsafe {
             match &self.hdr {
-                Some(hdr) => hdr.draw(&self.context, frame, self.src_size),
+                Some(hdr) => hdr.draw(&self.context, frame, white, self.src_size),
                 None => self.context.CopyResource(&self.input_tex, frame),
             }
             let stream = D3D11_VIDEO_PROCESSOR_STREAM {
@@ -231,7 +230,7 @@ float4 pixel(float4 at : SV_Position) : SV_Target {
 }";
 
 impl Hdr {
-    fn new(device: &ID3D11Device, size: (u32, u32), into: &ID3D11Texture2D, white: f32) -> Result<Self> {
+    fn new(device: &ID3D11Device, size: (u32, u32), into: &ID3D11Texture2D) -> Result<Self> {
         let failed = || windows::core::Error::from_hresult(windows::core::HRESULT(-1));
         unsafe {
             let copy = texture(device, size, HDR_FORMAT, D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE.0 as u32, 0)?;
@@ -240,15 +239,13 @@ impl Hdr {
             device.CreateRenderTargetView(into, None, Some(&mut target))?;
             device.CreateVertexShader(&compile(s!("vertex"), s!("vs_4_0"))?, None, Some(&mut vertex))?;
             device.CreatePixelShader(&compile(s!("pixel"), s!("ps_4_0"))?, None, Some(&mut pixel))?;
-            let settings = [white.max(0.1), 0.0, 0.0, 0.0];
             let desc = D3D11_BUFFER_DESC {
-                ByteWidth: std::mem::size_of_val(&settings) as u32,
-                Usage: D3D11_USAGE_IMMUTABLE,
+                ByteWidth: 16,
+                Usage: D3D11_USAGE_DEFAULT,
                 BindFlags: D3D11_BIND_CONSTANT_BUFFER.0 as u32,
                 ..Default::default()
             };
-            let data = D3D11_SUBRESOURCE_DATA { pSysMem: settings.as_ptr().cast(), ..Default::default() };
-            device.CreateBuffer(&desc, Some(&data), Some(&mut buffer))?;
+            device.CreateBuffer(&desc, None, Some(&mut buffer))?;
             Ok(Self {
                 copy,
                 view: view.ok_or_else(failed)?,
@@ -260,8 +257,10 @@ impl Hdr {
         }
     }
 
-    fn draw(&self, context: &ID3D11DeviceContext, frame: &ID3D11Texture2D, size: (u32, u32)) {
+    fn draw(&self, context: &ID3D11DeviceContext, frame: &ID3D11Texture2D, white: f32, size: (u32, u32)) {
+        let settings = [white.max(0.1), 0.0, 0.0, 0.0];
         unsafe {
+            context.UpdateSubresource(&self.white, 0, None, settings.as_ptr().cast(), 0, 0);
             context.CopyResource(&self.copy, frame);
             context.IASetInputLayout(None);
             context.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
@@ -343,9 +342,9 @@ mod tests {
             let frame = texture(&device, (w, h), format, D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE.0 as u32, 0).unwrap();
             let data = pixel.repeat((w * h) as usize);
             context.UpdateSubresource(&frame, 0, None, data.as_ptr().cast(), w * pixel.len() as u32, 0);
-            let mut converter = Converter::new(&device, &context, format, (w, h), (w, h), white).unwrap();
+            let mut converter = Converter::new(&device, &context, format, (w, h), (w, h)).unwrap();
             let mut out = Vec::new();
-            converter.snapshot(&frame, &mut out).unwrap();
+            converter.snapshot(&frame, white, &mut out).unwrap();
             let (y, uv) = ((w * h / 2 + w / 2) as usize, (w * h + w * h / 4 + w / 2) as usize);
             (out[y], out[uv], out[uv + 1])
         }

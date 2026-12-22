@@ -299,7 +299,7 @@
     ? "Click Download, then open dorion-capture.exe from your browser's downloads. Already downloaded it? Just open it."
     : 'Open dorion-capture.exe once.');
   /** The exe version this plugin goes with (VERSION in main.rs). */
-  const EXE_VERSION = 3;
+  const EXE_VERSION = 4;
   const WAITING_TEXT = 'Waiting for you to open dorion-capture.exe...';
 
   /** Downloads the exe with the user's own browser, where a finished download can simply be
