@@ -17,17 +17,25 @@
 // Returns { stop, settings }: stop undoes everything (shelter plugins can be switched off),
 // settings builds the settings page shelter shows.
 ((host) => {
-  if (window.__nativeCapture) {
+  // Installed both in Dorion and in shelter: shelter's is used, because only that one updates
+  // itself. Dorion's loads first, so shelter's takes over from it.
+  const other = window.__nativeCapture;
+  if (other && (!host.shelter || other.shelter)) {
     console.warn('[native-capture] already loaded (installed both in Dorion and in shelter?)');
-    return { stop() {}, settings: () => document.createTextNode('Already loaded as a Dorion plugin.') };
+    return { stop() {}, settings: () => document.createTextNode('Already loaded.') };
   }
-  window.__nativeCapture = true;
 
   const HELPER_URL = 'ws://127.0.0.1:47823';
   const HELPER_LINK = 'dorion-capture://start';
   const md = navigator.mediaDevices;
   const ownGetDisplayMedia = Object.getOwnPropertyDescriptor(md, 'getDisplayMedia'); // normally inherited
-  const originalGetDisplayMedia = md.getDisplayMedia.bind(md);
+  // Dorion's normal capture, not the other copy's list. Copies from before `original` was kept
+  // leave only the browser's own: ask that to leave out Dorion's sound, as Dorion does.
+  const originalGetDisplayMedia = !other ? md.getDisplayMedia.bind(md) : other.original ?? ((options = {}) => {
+    const audio = options.audio && { ...(typeof options.audio === 'object' ? options.audio : {}), restrictOwnAudio: true };
+    return MediaDevices.prototype.getDisplayMedia.call(md, { ...options, audio });
+  });
+  window.__nativeCapture = { shelter: host.shelter, original: originalGetDisplayMedia };
 
   // ---- worker: WebSocket + NV12 -> VideoFrame ------------------------------------------
   const workerSource = `
@@ -428,8 +436,8 @@
       });
 
       // Quality: only what Discord allows this account. Starts with the last choice made here, or
-      // else Discord's own setting. Only changes by the user are saved, so a server that allows
-      // less doesn't overwrite the choice.
+      // else Discord's own setting. Saved when the user changes something, or shares for the first
+      // time; not on every share, so a server that allows less doesn't overwrite the choice.
       const last = loadChoice();
       const q = discord.options();
       // If the quality choice can't be offered, say why in the helper's debug log (when it's on).
@@ -557,6 +565,8 @@
           card.onclick = () => {
             const resolution = q && resSel.value !== '' ? Number(resSel.value) : null;
             const fps = q && fpsSel.value !== '' ? Number(fpsSel.value) : null;
+            const saved = loadChoice();
+            saveChoice({ resolution: saved.resolution ?? resolution, fps: saved.fps ?? fps, audio: saved.audio ?? sound.checked });
             done({ window: w, resolution, fps, audio: sound.checked && typeof MediaStreamTrackGenerator === 'function' });
           };
           grid.append(card);
@@ -922,7 +932,7 @@
     if (ownGetDisplayMedia) Object.defineProperty(md, 'getDisplayMedia', ownGetDisplayMedia);
     else delete md.getDisplayMedia;
     RTCRtpSender.prototype.setParameters = origSetParameters;
-    window.__nativeCapture = false;
+    window.__nativeCapture = other;
   };
   return { stop, settings };
 })({ shelter: false, store: {}, exe: null });
