@@ -7,7 +7,8 @@ game is in front, because WebView2's own screen capture stalls
 capture with a small helper program that uses Windows Graphics Capture.
 
 - Keeps streaming while the game is in front
-- Windows and whole screens, with previews; HDR screens keep normal brightness for viewers
+- Windows and whole screens in their own tabs, with previews
+- HDR screens keep normal brightness for viewers
 - Resolution and frame rate choice, limited to what Discord allows your account
 - Stream audio from the shared app only, or everything except Dorion for a whole screen
 
@@ -31,7 +32,9 @@ closed. If Dorion asks to open dorion-capture, allow it.
 The exe isn't signed, so Windows may warn about an unknown app. You can
 [build it yourself](#build) instead.
 
-Keep the exe where it is. If you move it, open it once more from its new place.
+While it runs, the helper has an icon next to the clock (maybe behind the **^** arrow). Click it to
+open the exe's folder or to close the helper; Go Live starts it again. To move or rename the exe,
+close it there first, then open it once more.
 
 ### Without shelter
 
@@ -40,9 +43,9 @@ the shelter plugin isn't installed, then restart Dorion. Don't use both.
 
 ## Update
 
-Shelter updates the plugin when Dorion starts. The exe isn't updated automatically. If yours is too
-old for whole screens, the plugin's list says so: click **Download** there and open the new exe. It
-replaces the old one, which you can then delete.
+Shelter updates the plugin when Dorion starts. The exe isn't updated automatically. When there is
+a new one, the plugin's list says so: click **Download** there and open the new exe. It replaces the
+old one, which you can then delete.
 
 ## Uninstall
 

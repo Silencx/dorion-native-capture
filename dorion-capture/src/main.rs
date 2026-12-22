@@ -16,6 +16,7 @@ mod processes;
 mod screens;
 mod setup;
 mod thumb;
+mod tray;
 
 use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
@@ -55,6 +56,8 @@ const HIDDEN_PROCESSES: [&str; 5] = [
     "systemsettings.exe",
 ];
 
+/// Lets the plugin see that this exe is too old. Raise it together with EXE_VERSION in the plugin.
+const VERSION: u32 = 2;
 /// Open connections allowed at once (the plugin uses one, plus a short one for a report).
 const MAX_CLIENTS: usize = 8;
 /// Largest command accepted from the plugin; commands are small JSON.
@@ -78,6 +81,7 @@ fn main() {
         Some("--background") => serve(),
         _ => setup::run(),
     }
+    tray::remove();
 }
 
 fn serve() {
@@ -102,7 +106,14 @@ impl Drop for Counted {
     }
 }
 
+/// Ends the helper.
+fn quit() -> ! {
+    tray::remove();
+    std::process::exit(0)
+}
+
 fn accept(listener: TcpListener) {
+    tray::show();
     for stream in listener.incoming().flatten() {
         if CLIENTS.fetch_add(1, Ordering::SeqCst) >= MAX_CLIENTS {
             CLIENTS.fetch_sub(1, Ordering::SeqCst);
@@ -129,7 +140,7 @@ fn exit_when_unused() {
         unused = if in_use { 0 } else { unused + 1 };
         if unused >= 4 {
             log("Dorion is closed: exiting");
-            std::process::exit(0);
+            quit();
         }
     }
 }
@@ -400,7 +411,7 @@ fn handle_client(stream: TcpStream) -> Result<(), Error> {
                                 send_json(&mut ws, &json!({ "event": "removed" }))?;
                                 setup::show_in_folder(); // to delete this exe
                                 std::thread::sleep(Duration::from_millis(500));
-                                std::process::exit(0);
+                                quit();
                             }
                             send_json(&mut ws, &json!({ "event": "kept" }))?;
                         }
@@ -595,5 +606,5 @@ fn list_windows() -> serde_json::Value {
         .iter()
         .map(|(s, title, process)| json!({ "id": s.id(), "title": title, "process": process }))
         .collect();
-    json!({ "event": "windows", "windows": out })
+    json!({ "event": "windows", "version": VERSION, "windows": out })
 }

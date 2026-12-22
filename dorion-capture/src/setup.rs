@@ -26,7 +26,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     MESSAGEBOX_RESULT, MESSAGEBOX_STYLE,
 };
 
-use crate::Error;
+use crate::{tray, Error};
 
 const PLUGIN: &str = include_str!("../../plugin/native-capture.js");
 const PLUGIN_FILE: &str = "native-capture.js";
@@ -167,9 +167,10 @@ fn message(text: &str, style: MESSAGEBOX_STYLE) -> MESSAGEBOX_RESULT {
     unsafe { MessageBoxW(None, PCWSTR(text.as_ptr()), PCWSTR(title.as_ptr()), style) }
 }
 
-/// Stops other copies of the helper (an older version may still be serving), also ones a
-/// browser saved as "dorion-capture (1).exe".
+/// Stops other copies of the helper, whatever they are called. Versions without a tray icon can
+/// only be found by name (also "dorion-capture (1).exe").
 fn stop_other_copies() {
+    tray::close_others();
     if std::env::var_os("DORION_CAPTURE_TEST_PORT").is_some() {
         return; // a test copy leaves the real one alone
     }
@@ -285,6 +286,15 @@ pub fn ask_and_remove() -> bool {
     answer == IDYES
 }
 
+/// Close in the tray menu: asks first if the plugin is using the helper.
+pub fn ask_to_close() -> bool {
+    crate::CLIENTS.load(Ordering::SeqCst) == 0
+        || message(
+            "Dorion is using this right now. Closing it stops a running stream.\n\nClose it anyway?",
+            MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2 | MB_SETFOREGROUND | MB_TOPMOST,
+        ) == IDYES
+}
+
 /// Double-click: set up, or offer removal if this exe is already set up.
 pub fn run() {
     let me = match std::env::current_exe() {
@@ -322,7 +332,7 @@ pub fn run() {
             message(
                 &format!(
                     "{first} From now on Go Live starts this exe when needed.\n\n\
-                     Keep the exe in this folder. If you move it, open it once more.\n\
+                     To move or rename the exe, close it with its icon next to the clock, then open it once more.\n\
                      To remove it, open it again."
                 ),
                 MB_OK | MB_ICONINFORMATION,

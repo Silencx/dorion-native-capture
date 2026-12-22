@@ -281,6 +281,8 @@ const start = (host) => {
   const SETUP_TEXT = 'Streaming games smoothly needs a small helper program. ' + (host.exe
     ? "Click Download, then open dorion-capture.exe from your browser's downloads. Already downloaded it? Just open it."
     : 'Open dorion-capture.exe once.');
+  /** The exe version this plugin goes with (VERSION in main.rs). */
+  const EXE_VERSION = 2;
   const WAITING_TEXT = 'Waiting for you to open dorion-capture.exe...';
 
   /** Downloads the exe with the user's own browser, where a finished download can simply be
@@ -463,11 +465,15 @@ const start = (host) => {
 
       let canvases = new Map();
       link.onjson = (msg) => {
-        if (msg.event === 'windows') show(msg.windows || []);
+        if (msg.event === 'windows') {
+          all = msg.windows || [];
+          update.style.display = host.exe && !(msg.version >= EXE_VERSION) ? 'flex' : 'none';
+          show();
+        }
         else if (msg.event === 'thumb' && msg.nv12 && canvases.has(msg.id)) drawThumb(canvases.get(msg.id), msg);
       };
 
-      // The plugin updates itself, the exe doesn't. Versions without whole screens are too old.
+      // The plugin updates itself, the exe doesn't.
       const update = el('div', {
         display: 'none', margin: '0 16px 10px', padding: '8px 10px', gap: '10px', alignItems: 'center',
         background: '#2b2d31', borderRadius: '4px', fontSize: '12px',
@@ -475,13 +481,40 @@ const start = (host) => {
       if (host.exe) {
         const get = btn('Download');
         get.onclick = download;
-        update.append(el('span', { flex: '1' }, 'There is a new dorion-capture.exe, with whole screens and sound for more apps. '
+        update.append(el('span', { flex: '1' }, 'There is a new dorion-capture.exe. '
           + "Download it, open it from your browser's downloads, then use Go Live again."), get);
       }
 
-      function show(windows) {
-        const old = !windows.some((w) => String(w.id).startsWith('screen:'));
-        update.style.display = old && host.exe ? 'flex' : 'none';
+      // Two tabs: windows and whole screens. Starts with the one used last.
+      let all = [];
+      let tab = last.tab === 'screens' ? 'screens' : 'windows';
+      const isScreen = (w) => String(w.id).startsWith('screen:');
+      const tabs = el('div', { display: 'none', gap: '16px', margin: '0 16px 10px', borderBottom: '1px solid #3f4147' });
+      const tabButtons = [['windows', 'Windows'], ['screens', 'Screens']].map(([name, label]) => {
+        const b = el('button', {
+          background: 'none', border: 'none', borderBottom: '2px solid transparent', padding: '6px 2px', cursor: 'pointer', font: 'inherit',
+        }, label);
+        b.onclick = () => {
+          if (tab === name) return;
+          tab = name;
+          saveChoice({ tab });
+          show();
+        };
+        tabs.append(b);
+        return [name, b];
+      });
+
+      function show() {
+        const old = !all.some(isScreen); // an exe without whole screens
+        tabs.style.display = old ? 'none' : 'flex';
+        const screens = !old && tab === 'screens';
+        for (const [name, b] of tabButtons) {
+          const on = (name === 'screens') === screens;
+          b.style.color = on ? '#f2f3f5' : '#949ba4';
+          b.style.borderBottomColor = on ? '#5865f2' : 'transparent';
+        }
+        const windows = all.filter((w) => isScreen(w) === screens);
+        grid.scrollTop = 0;
         grid.textContent = '';
         canvases = new Map();
         for (const w of windows) {
@@ -521,7 +554,7 @@ const start = (host) => {
       }
 
       foot.append(quality, refresh, normal, cancel);
-      box.append(head, sub, update, grid, foot);
+      box.append(head, sub, update, tabs, grid, foot);
       overlay.append(box);
       document.body.append(overlay);
       load();
